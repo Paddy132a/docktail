@@ -273,6 +273,16 @@ func (c *Client) ReconcileServices(ctx context.Context, desiredServices []*appty
 		}
 	}
 
+	// Create or verify the tailnet Service definitions before advertising their
+	// local serve configuration. This keeps the Control Plane registry ahead of
+	// `tailscale serve --service=...` during a newly-added service reconcile.
+	// API failures remain non-blocking, as they were when this sync ran later.
+	if c.apiSyncEnabled {
+		if err := c.syncServiceDefinitions(ctx, desiredServices); err != nil {
+			log.Error().Err(err).Msg("Failed to sync service definitions to Tailscale API")
+		}
+	}
+
 	// Add new services
 	successCount := 0
 	failCount := 0
@@ -322,18 +332,10 @@ func (c *Client) ReconcileServices(ctx context.Context, desiredServices []*appty
 		return fmt.Errorf("funnel reconciliation failed: %w", err)
 	}
 
-	// Sync Service Definitions to Control Plane (API)
-	// This is done after local serve commands to ensure local state is consistent first,
-	// but failures here are non-blocking for the local advertisement.
+	// Optionally delete tailnet Service definitions no host advertises anymore.
+	// This runs after local serve reconciliation so the current desired set stays
+	// protected while service advertisement propagates. Failures are non-blocking.
 	if c.apiSyncEnabled {
-		if err := c.syncServiceDefinitions(ctx, desiredServices); err != nil {
-			// Log error but do NOT return it - we don't want API failures to break local serving
-			log.Error().Err(err).Msg("Failed to sync service definitions to Tailscale API")
-		}
-
-		// Optionally delete tailnet Service definitions no host advertises anymore.
-		// Runs after syncing so freshly created services are already in the desired
-		// set and therefore excluded. Failures are non-blocking.
 		if c.deleteUnusedServices {
 			if err := c.deleteUnusedServiceDefinitions(ctx, desiredServices); err != nil {
 				log.Error().Err(err).Msg("Failed to delete unused service definitions")
